@@ -39,8 +39,8 @@ async function phone({ device = 'iPhone 13', cfg = CFG } = {}) {
   p.on('dialog', d => d.accept());
   p.on('pageerror', e => errors.push(e.message));
   await p.goto(BASE);
-  const link = await p.evaluate(c => linkFor(c), cfg);
-  await p.goto(link);
+  const link = cfg ? await p.evaluate(c => linkFor(c), cfg) : BASE;
+  if (cfg) await p.goto(link);
   return Object.assign(p, { net, link });
 }
 const ls = (p, k) => p.evaluate(k => JSON.parse(localStorage.getItem(k)), k);
@@ -281,6 +281,60 @@ test('a link of another kindergarten opens it, an older link of the same one doe
   await p.goto(p.link);
   await p.waitForSelector('.name >> text=רינה');
   assert.equal((await ls(p, 'cfg')).gan, 'גן הצב');
+  await p.context().close();
+});
+
+test('a new manager starts a kindergarten without any code, picks her own, and sends a link that works', async () => {
+  const m = await phone({ cfg: null });
+  await m.waitForSelector('#newGan');
+  assert.equal(await m.locator('#pin').count(), 0, 'no code asked on the first visit');
+  assert.equal(await m.locator('#paste').count(), 1, 'a teacher can paste her link');
+  await m.tap('#newGan');
+  await m.fill('#gan', 'גן הרימון'); await m.fill('#teachers', 'נועה,שירה'); await m.tap('#tAdd');
+  await m.tap('#save');
+  await toastIs(m, 'בחרי קוד מנהלת משלך: 4 עד 12 ספרות');
+  assert.equal(await m.locator('#lnk').count(), 0);
+  await m.fill('#newPin', '2468'); await m.tap('#save');
+  await m.waitForSelector('#lnk');
+  const link = (await m.textContent('#lnk')).trim();
+  assert.match(link, /\/#c=[A-Za-z0-9_-]{40,}$/);
+  const cfg = await ls(m, 'cfg');
+  assert.ok(cfg.p && cfg.p !== (await m.evaluate(() => DEFAULT_PIN)), 'her own code, not the shared one');
+  const bar = m.url();
+  assert.match(bar, /#c=.+&setup$/, 'the address bar carries the kindergarten too');
+
+  await m.tap('#dashOpen');
+  await m.waitForSelector('.db');
+  assert.equal(await m.locator('#pin').count(), 0, 'her phone opens the board without the code');
+
+  for (const url of [link, bar]) {
+    const g = await phone({ cfg: null });
+    await g.goto(url);
+    await g.waitForSelector('.name >> text=שירה');
+    assert.equal(await g.locator('#pin').count(), 0, 'a teacher never lands on the manager lock: ' + url.slice(-6));
+    await g.context().close();
+  }
+
+  const o = await phone({ cfg: null });
+  await o.goto(link + '&dash');
+  await o.fill('#pin', '916839'); await o.tap('#unlock');
+  await toastIs(o, 'הקוד לא נכון');
+  await o.fill('#pin', '2468'); await o.tap('#unlock');
+  await o.waitForSelector('.db');
+  await o.context().close();
+  await m.context().close();
+});
+
+test('a kindergarten still on the shared code must pick its own before saving', async () => {
+  const p = await phone();
+  await p.waitForSelector('#admin'); await p.tap('#admin');
+  await p.fill('#pin', '916839'); await p.tap('#unlock');
+  await p.waitForSelector('#save');
+  await p.tap('#save');
+  await toastIs(p, 'בחרי קוד מנהלת משלך: 4 עד 12 ספרות');
+  await p.fill('#newPin', '1357'); await p.tap('#save');
+  await p.waitForSelector('#lnk');
+  assert.notEqual((await ls(p, 'cfg')).p, '');
   await p.context().close();
 });
 

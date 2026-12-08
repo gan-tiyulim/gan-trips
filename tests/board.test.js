@@ -69,7 +69,7 @@ async function waitFor(fn, what, ms = 60000, step = 5000, info) {
 
 async function newGan(names) {
   const m = await phone();
-  await m.goto(BASE); await m.fill('#pin', PIN); await m.tap('#unlock');
+  await m.goto(BASE); await m.tap('#newGan'); await m.fill('#newPin', PIN);
   await m.fill('#gan', 'מעון בדיקה'); await m.fill('#teachers', names.join(',')); await m.tap('#tAdd');
   await m.fill('#phone', '050-1234567'); await m.tap('#save');
   await m.waitForSelector('#lnk');

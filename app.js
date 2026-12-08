@@ -323,8 +323,8 @@ function route() {
 }
 // keep the settings in the address, so "add to home screen" (iOS keeps its own storage) and reloads always carry them
 function keepLink() {
-  if (!cfg || wantsSetup() || hashCfg() === b64e(cfg)) return;
-  try { history.replaceState(null, '', location.pathname + location.search + '#c=' + b64e(cfg) + (wantsDash() ? '&dash' : '')); } catch { /* ignore */ }
+  if (!cfg || hashCfg() === b64e(cfg)) return;
+  try { history.replaceState(null, '', location.pathname + location.search + '#c=' + b64e(cfg) + (wantsDash() ? '&dash' : wantsSetup() ? '&setup' : '')); } catch { /* ignore */ }
 }
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -343,7 +343,7 @@ function render(force) {
   clearInterval(render.tick); clearInterval(render.poll);
   document.querySelector('.sheet')?.remove();
   screen = force || route();
-  if (screen !== 'setup') keepLink();
+  keepLink();
   iosManifest();
   document.body.dataset.screen = screen;
   ({ setup: setupScreen, pick: pickScreen, home: homeScreen, trip: tripScreen, done: doneScreen, dash: dashScreen })[screen]();
@@ -376,19 +376,43 @@ function lockScreen(pasteCard, target = 'setup') {
   $('#pin').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
   if (cfg) $('#back').onclick = () => { history.replaceState(null, '', location.pathname + '#c=' + b64e(cfg)); render(); };
 }
+function bindPaste() {
+  if (!$('#paste')) return;
+  const go = () => {
+    const v = $('#paste').value.trim(), m = v.match(/[#&]c=([A-Za-z0-9_-]+)/);
+    let c = null; try { c = m && cleanConfig(b64d(m[1])); } catch { /* bad */ }
+    if (!c) return toast('זה לא הקישור של האפליקציה, או שחסר בו חלק');
+    cfg = c; LS.set('cfg', c); badLink = false;
+    history.replaceState(null, '', location.pathname + '#c=' + b64e(c)); render();
+  };
+  $('#pasteOk').onclick = go;
+  $('#paste').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+}
+// first visit with no kindergarten on the phone: a manager starts a new one, a teacher needs the link
+function welcomeScreen(pasteCard) {
+  app.innerHTML = `
+    ${hero({ kind: 'setup', body: `<h1>ברוכים הבאים</h1><p>דיווח יציאה וחזרה מטיול. בלי הרשמה.</p>` })}
+    <div class="body">
+      <button class="dashlink" id="newGan"><span class="chi v">${I.home}</span><span><b>אני מנהלת: פתיחת גן חדש</b><small>ממלאים שם, גננות וקוד, ושולחים לגננות קישור</small></span><i>‹</i></button>
+      ${pasteCard}
+    </div>`;
+  $('#newGan').onclick = () => { session.set(); render('setup'); };
+  bindPaste();
+}
 function setupScreen() {
   const c = cfg || { gan: '', phone: '', teachers: [], remind: 120, p: '', ch: '' };
   let ch = c.ch || '';
   let list = [...new Set([...c.teachers, ...extras()])], remind = c.remind || 120;
   const pasteCard = `<section class="card">
-        ${head(I.link, badLink ? 'הקישור שנפתח לא שלם' : 'גננת? יש לך קישור מהמנהלת', badLink ? 'כנראה חסר בו חלק. אפשר להדביק כאן את הקישור המלא, או לבקש מהמנהלת לשלוח שוב' : 'פותחים אותו, או מדביקים אותו כאן', 'g')}
+        ${head(I.link, badLink ? 'הקישור שנפתח לא שלם' : 'אני גננת: יש לי קישור מהמנהלת', badLink ? 'כנראה חסר בו חלק. אפשר להדביק כאן את הקישור המלא, או לבקש מהמנהלת לשלוח שוב' : 'לוחצים על הקישור שהמנהלת שלחה בוואטסאפ, או מדביקים אותו כאן', 'g')}
         <div class="addrow">${inp(I.link, '<input id="paste" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://...">')}<button type="button" class="sq" id="pasteOk" aria-label="פתיחה">${I.check}</button></div>
       </section>`;
-  if (!session.get()) return lockScreen(pasteCard);
+  if (!session.get()) return cfg ? lockScreen(pasteCard) : welcomeScreen(pasteCard);
+  const mustPin = !c.p;
   app.innerHTML = `
     ${hero({ kind: 'setup', sub: 'הגדרות המעון', body: `<h1>${cfg ? 'עריכת הגדרות' : 'ברוכים הבאים'}</h1><p>ממלאים פעם אחת ושולחים לגננות קישור. בלי הרשמה.</p>` })}
     <div class="body">
-      ${!cfg || badLink ? pasteCard : ''}
+      ${badLink ? pasteCard : ''}
       ${cfg ? `<button class="dashlink" id="toDash"><span class="chi g">${I.radar}</span><span><b>לוח מנהלת: מי בטיול עכשיו</b><small>רואים מי בחוץ, בזמן אמת</small></span><i>‹</i></button>` : ''}
       <section class="card">
         ${head(I.home, 'פרטי הגן', 'השם יופיע בכל הודעה')}
@@ -411,8 +435,9 @@ function setupScreen() {
         <div class="hint">אם הגננת רושמת שעת חזרה משוערת, התזכורת תגיע בשעה הזו.</div>
       </section>
       <section class="card">
-        ${head(I.lock, 'קוד מנהלת', 'לא חובה: קוד חדש במקום הנוכחי, 4 עד 12 ספרות', 'v')}
-        ${inp(I.lock, '<input id="newPin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12" dir="ltr" placeholder="קוד חדש">')}
+        ${mustPin ? head(I.lock, 'קוד מנהלת משלך', 'חובה. 4 עד 12 ספרות. רק מי שיודעת אותו נכנסת להגדרות וללוח. כדאי לרשום אותו', 'v')
+    : head(I.lock, 'קוד מנהלת', 'לא חובה: קוד חדש במקום הנוכחי, 4 עד 12 ספרות', 'v')}
+        ${inp(I.lock, `<input id="newPin" type="${mustPin ? 'text' : 'password'}" inputmode="numeric" autocomplete="new-password" maxlength="12" dir="ltr" placeholder="${mustPin ? 'למשל 4 ספרות שתזכרי' : 'קוד חדש'}">`)}
       </section>
       <button class="btn" id="save">${I.link}יצירת קישור לגננות</button>
       <div id="out"></div>
@@ -449,26 +474,19 @@ function setupScreen() {
   app.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { remind = +b.dataset.r; $('#remind').value = remind; drawSeg(); });
   if (cfg) $('#back').onclick = () => { history.replaceState(null, '', location.pathname + '#c=' + b64e(cfg)); render(); };
   if (cfg) $('#toDash').onclick = () => openDash();
-  if ($('#paste')) {
-    const go = () => {
-      const v = $('#paste').value.trim(), m = v.match(/[#&]c=([A-Za-z0-9_-]+)/);
-      let c = null; try { c = m && cleanConfig(b64d(m[1])); } catch { /* bad */ }
-      if (!c) return toast('זה לא הקישור של האפליקציה, או שחסר בו חלק');
-      cfg = c; LS.set('cfg', c); badLink = false;
-      history.replaceState(null, '', location.pathname + '#c=' + b64e(c)); render();
-    };
-    $('#pasteOk').onclick = go;
-    $('#paste').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
-  }
+  bindPaste();
   $('#save').onclick = async () => {
     addNames();
     const np = $('#newPin').value.trim();
+    if (mustPin && !np) { $('#newPin').focus(); return toast('בחרי קוד מנהלת משלך: 4 עד 12 ספרות'); }
     if (np && !/^\d{4,12}$/.test(np)) return toast('הקוד צריך להיות 4 עד 12 ספרות');
     const nc = { gan: $('#gan').value.trim(), phone: $('#phone').value.trim(), remind, teachers: [...list], ch, t: c.t || newTopic(), u: Date.now(), p: c.p || '' };
     if (!nc.gan) return toast('חסר שם המעון');
     if (nc.phone && !phoneOk(normPhone(nc.phone))) return toast('מספר הטלפון לא תקין');
     if (np) { try { nc.p = await pinHash(np); } catch { return toast('הדפדפן הזה לא תומך בשינוי הקוד'); } $('#newPin').value = ''; toast('הקוד החדש נשמר'); }
     cfg = nc; badLink = false; LS.set('cfg', nc); LS.set('extraTeachers', []);
+    if (np) LS.set('dashKey', nc.p);
+    try { history.replaceState(null, '', location.pathname + '#c=' + b64e(nc) + '&setup'); } catch { /* ignore */ }
     const link = linkFor(nc);
     $('#out').innerHTML = `
       <section class="card ready">
@@ -781,12 +799,15 @@ function dashScreen() {
   dashScreen.load = load;
 }
 
-window.addEventListener('hashchange', () => { cfg = readConfig(); if (badLink && cfg) toast('הקישור לא שלם. נשארות ההגדרות הקודמות'); render(); });
+// a settings address copied from the manager's address bar and sent to a teacher opens the app, not the manager's lock
+function stripSetup() { if (cfg && wantsSetup() && hashCfg() && !dashOk()) history.replaceState(null, '', location.pathname + '#c=' + hashCfg()); }
+window.addEventListener('hashchange', () => { cfg = readConfig(); stripSetup(); if (badLink && cfg) toast('הקישור לא שלם. נשארות ההגדרות הקודמות'); render(); });
 // another tab, or coming back from WhatsApp / the background: show what is really saved now
 const resync = () => { if (screen === 'setup' && !wantsSetup() && cfg) return; const c = readConfig(); if (c) cfg = c; if (route() !== screen) render(); };
 window.addEventListener('storage', e => { if (!e.key || ['trip', 'me', 'cfg', 'showDone', 'extraTeachers'].includes(e.key)) resync(); });
 window.addEventListener('pageshow', e => { if (e.persisted) resync(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { resync(); flush(); flushAlerts(); if (screen === 'dash') dashScreen.load?.(); } });
+stripSetup();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (badLink && cfg) setTimeout(() => toast('הקישור לא שלם. נשארות ההגדרות הקודמות'), 300);
 render();
