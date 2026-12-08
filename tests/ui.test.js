@@ -267,4 +267,21 @@ test('opened in the browser, the teacher is told how to add it to the home scree
   await a.context().close();
 });
 
+test('a link of another kindergarten opens it, an older link of the same one does not undo newer settings', async () => {
+  const p = await phone({ cfg: { ...CFG, u: 2000 } });
+  await p.waitForSelector('.name');
+  const other = await p.evaluate(c => linkFor(c), { ...CFG, gan: 'גן השקד', teachers: ['מיכל'], t: TOPIC.slice(0, -5) + 'zzzzz', u: 1000 });
+  await p.goto(other);
+  await p.waitForSelector('.name >> text=מיכל');
+  assert.equal((await ls(p, 'cfg')).gan, 'גן השקד');
+  const older = await p.evaluate(c => linkFor(c), { ...CFG, gan: 'גן השקד', teachers: ['מיכל', 'ישנה'], t: TOPIC.slice(0, -5) + 'zzzzz', u: 500 });
+  await p.goto(older);
+  await p.waitForSelector('.name >> text=מיכל');
+  assert.equal(await p.locator('.name', { hasText: 'ישנה' }).count(), 0);
+  await p.goto(p.link);
+  await p.waitForSelector('.name >> text=רינה');
+  assert.equal((await ls(p, 'cfg')).gan, 'גן הצב');
+  await p.context().close();
+});
+
 test('no page errors in any test', () => assert.deepEqual(errors, []));

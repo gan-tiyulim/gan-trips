@@ -70,8 +70,8 @@ function readConfig() {
     let c = null;
     try { c = cleanConfig(b64d(raw)); } catch { /* bad link */ }
     if (!c) badLink = true;
-    // an older link (e.g. the one an installed app was saved with) must not replace newer settings
-    else if (!cached || c.u >= cached.u) { LS.set('cfg', c); return c; }
+    // a link of another kindergarten always opens it; an older link of the same one (e.g. the one an installed app was saved with) must not replace newer settings
+    else if (!cached || (c.t || c.gan) !== (cached.t || cached.gan) || c.u >= cached.u) { LS.set('cfg', c); return c; }
   }
   return cached;
 }
