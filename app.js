@@ -71,11 +71,15 @@ function readConfig() {
     try { c = cleanConfig(b64d(raw)); } catch { /* bad link */ }
     if (!c) badLink = true;
     // a link of another kindergarten always opens it; an older link of the same one (e.g. the one an installed app was saved with) must not replace newer settings
-    else if (!cached || (c.t || c.gan) !== (cached.t || cached.gan) || c.u >= cached.u) { LS.set('cfg', c); return c; }
+    else if (!cached || (c.t || c.gan) !== (cached.t || cached.gan) || c.u >= cached.u) {
+      if (!cached || (c.t || c.gan) !== (cached.t || cached.gan) || c.u > cached.u) LS.set('sentU', c.u); // came in a link, so the teachers have it
+      LS.set('cfg', c); return c;
+    }
   }
   return cached;
 }
 let cfg = readConfig();
+if (cfg && LS.get('sentU') == null) LS.set('sentU', cfg.u); // phones from before this check: assume the link was sent
 const linkFor = c => location.origin + location.pathname + '#c=' + b64e(c);
 function normPhone(p) {
   let d = String(p || '').replace(/\D/g, '');
@@ -376,13 +380,22 @@ function lockScreen(pasteCard, target = 'setup') {
   $('#pin').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
   if (cfg) $('#back').onclick = () => { history.replaceState(null, '', location.pathname + '#c=' + b64e(cfg)); render(); };
 }
+// settings changed after the last link was sent: teachers still have the old ones until they open a new link
+const unsent = () => cfg && (LS.get('sentU') ?? cfg.u) < cfg.u;
+const markSent = () => cfg && LS.set('sentU', cfg.u);
+function shareLink(c = cfg) {
+  markSent();
+  location.href = 'https://wa.me/?text=' + encodeURIComponent(`אפליקציית דיווח טיולים של ${c.gan}.\nפותחים את הקישור, בוחרים את השם שלך ומוסיפים למסך הבית:\n${linkFor(c)}`);
+}
+const unsentCard = () => unsent() ? `<section class="gc late" id="unsent"><div class="gw">${I.alert}<b>שינית הגדרות</b><span>הגננות עדיין עם ההגדרות הישנות. שלחי להן את הקישור החדש</span></div><button class="btn wa" id="sendNew">${I.wa}שליחת הקישור החדש בוואטסאפ</button></section>` : '';
+const bindUnsent = () => { if ($('#sendNew')) $('#sendNew').onclick = () => shareLink(); };
 function bindPaste() {
   if (!$('#paste')) return;
   const go = () => {
     const v = $('#paste').value.trim(), m = v.match(/[#&]c=([A-Za-z0-9_-]+)/);
     let c = null; try { c = m && cleanConfig(b64d(m[1])); } catch { /* bad */ }
     if (!c) return toast('זה לא הקישור של האפליקציה, או שחסר בו חלק');
-    cfg = c; LS.set('cfg', c); badLink = false;
+    cfg = c; LS.set('cfg', c); LS.set('sentU', c.u); badLink = false;
     history.replaceState(null, '', location.pathname + '#c=' + b64e(c)); render();
   };
   $('#pasteOk').onclick = go;
@@ -413,6 +426,7 @@ function setupScreen() {
     ${hero({ kind: 'setup', sub: 'הגדרות המעון', body: `<h1>${cfg ? 'עריכת הגדרות' : 'ברוכים הבאים'}</h1><p>ממלאים פעם אחת ושולחים לגננות קישור. בלי הרשמה.</p>` })}
     <div class="body">
       ${badLink ? pasteCard : ''}
+      ${unsentCard()}
       ${cfg ? `<button class="dashlink" id="toDash"><span class="chi g">${I.radar}</span><span><b>לוח מנהלת: מי בטיול עכשיו</b><small>רואים מי בחוץ, בזמן אמת</small></span><i>‹</i></button>` : ''}
       <section class="card">
         ${head(I.home, 'פרטי הגן', 'השם יופיע בכל הודעה')}
@@ -474,7 +488,7 @@ function setupScreen() {
   app.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { remind = +b.dataset.r; $('#remind').value = remind; drawSeg(); });
   if (cfg) $('#back').onclick = () => { history.replaceState(null, '', location.pathname + '#c=' + b64e(cfg)); render(); };
   if (cfg) $('#toDash').onclick = () => openDash();
-  bindPaste();
+  bindPaste(); bindUnsent();
   $('#save').onclick = async () => {
     addNames();
     const np = $('#newPin').value.trim();
@@ -484,14 +498,18 @@ function setupScreen() {
     if (!nc.gan) return toast('חסר שם המעון');
     if (nc.phone && !phoneOk(normPhone(nc.phone))) return toast('מספר הטלפון לא תקין');
     if (np) { try { nc.p = await pinHash(np); } catch { return toast('הדפדפן הזה לא תומך בשינוי הקוד'); } $('#newPin').value = ''; toast('הקוד החדש נשמר'); }
+    const edit = !!cfg;
     cfg = nc; badLink = false; LS.set('cfg', nc); LS.set('extraTeachers', []);
+    if (LS.get('sentU') == null) LS.set('sentU', 0);
+    $('#unsent')?.remove();
     if (np) LS.set('dashKey', nc.p);
     try { history.replaceState(null, '', location.pathname + '#c=' + b64e(nc) + '&setup'); } catch { /* ignore */ }
     const link = linkFor(nc);
     $('#out').innerHTML = `
       <section class="card ready">
         <div class="ok-ic">${I.check}</div>
-        <h3>הקישור מוכן</h3>
+        <h3>${edit ? 'הקישור החדש מוכן' : 'הקישור מוכן'}</h3>
+        ${edit ? `<div class="warn">${I.alert}<span>חשוב: עד ששולחים, הגננות ממשיכות עם ההגדרות הישנות</span></div>` : ''}
         <p class="hint">שולחים אותו לגננות, למשל בקבוצת הצוות. כל אחת פותחת, בוחרת את השם שלה ומוסיפה למסך הבית.</p>
         <div class="share" id="lnk">${esc(link)}</div>
         <div class="btns"><button class="btn wa" id="share">${I.wa}שליחה בוואטסאפ</button><button class="btn soft" id="copy">${I.copy}העתקה</button></div>
@@ -503,8 +521,8 @@ function setupScreen() {
       <div class="foot"><button class="link" id="open">פתיחת האפליקציה במכשיר הזה</button></div>`;
     $('#dashOpen').onclick = () => openDash();
     $('#dashCopy').onclick = () => copyText(linkFor(nc) + '&dash', 'הקישור ללוח הועתק');
-    $('#share').onclick = () => location.href = 'https://wa.me/?text=' + encodeURIComponent(`אפליקציית דיווח טיולים של ${nc.gan}.\nפותחים את הקישור, בוחרים את השם שלך ומוסיפים למסך הבית:\n${link}`);
-    $('#copy').onclick = () => copyText(link, 'הקישור הועתק');
+    $('#share').onclick = () => shareLink(nc);
+    $('#copy').onclick = () => { markSent(); copyText(link, 'הקישור הועתק'); };
     $('#open').onclick = () => { history.replaceState(null, '', location.pathname + '#c=' + b64e(nc)); render(); };
     $('#out').scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -769,6 +787,7 @@ function dashScreen() {
         <span class="live ${err ? 'off' : ''}"><i></i>${err ? 'אין חיבור' : 'מתעדכן לבד'}</span>
         <button class="dbr" id="refresh" aria-label="רענון">${I.refresh}</button></header>
       ${!cfg.t ? `<section class="gc late"><div class="gw">${I.alert}<b>הלוח עוד לא מחובר</b><span>בהגדרות לוחצים "יצירת קישור לגננות" ושולחים לגננות את הקישור החדש</span></div><button class="btn soft" id="toSetup">${I.gear}להגדרות</button></section>` : ''}
+      ${unsentCard()}
       <section class="bs ${theme}"><span class="bi2">${late.length ? I.alert : out.length ? I.bus : I.check}</span><h1>${title}</h1><p>${sub}</p></section>
       <div class="only">${I.hist}<span>מוצגות רק <b>${KEEP_H} השעות האחרונות</b>. אין היסטוריה.</span></div>
       ${out.length ? `<h2 class="dh2">בטיול עכשיו</h2>${out.map(card).join('')}` : ''}
@@ -780,6 +799,7 @@ function dashScreen() {
     $('#refresh').onclick = () => { $('#refresh').classList.add('go'); load(); };
     $('#leave').onclick = () => { history.replaceState(null, '', location.pathname + '#c=' + b64e(cfg)); render(); };
     if ($('#toSetup')) $('#toSetup').onclick = () => render('setup');
+    bindUnsent();
     if ($('#alerts')) $('#alerts').onclick = () => alertSheet();
     upd();
   };

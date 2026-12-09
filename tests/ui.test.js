@@ -338,4 +338,27 @@ test('a kindergarten still on the shared code must pick its own before saving', 
   await p.context().close();
 });
 
+test('after a change the manager is told, until she sends the new link, that teachers still have the old settings', async () => {
+  const p = await phone();
+  await p.waitForSelector('#admin'); await p.tap('#admin');
+  await p.fill('#pin', '916839'); await p.tap('#unlock');
+  await p.waitForSelector('#save');
+  assert.equal(await p.locator('#unsent').count(), 0, 'nothing changed yet');
+  await p.fill('#phone', '0529999999'); await p.fill('#newPin', '1357'); await p.tap('#save');
+  await p.waitForSelector('#lnk');
+  assert.match(await p.textContent('.ready'), /עד ששולחים, הגננות ממשיכות עם ההגדרות הישנות/);
+  await p.tap('#dashOpen');
+  await p.waitForSelector('#unsent');
+  assert.match(await p.textContent('#unsent'), /שינית הגדרות/);
+  const link = await p.evaluate(() => linkFor(cfg));
+  await p.tap('#sendNew');
+  await p.waitForURL(/wa\.me/);
+  assert.ok(decodeURIComponent(p.url()).includes(link), 'sends the new link');
+  await p.goto(p.link + '&dash');
+  await p.waitForSelector('.db');
+  assert.equal(await p.locator('#unsent').count(), 0, 'gone once sent');
+  assert.equal((await ls(p, 'cfg')).phone, '0529999999');
+  await p.context().close();
+});
+
 test('no page errors in any test', () => assert.deepEqual(errors, []));
