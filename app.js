@@ -136,7 +136,8 @@ function report(k, t, extra = {}) {
   if (!cfg?.t) return;
   const ev = { v: 1, k, id: tripId(t), by: t.by || me() || '', dest: t.dest, kids: t.kids, staff: t.staff, start: t.start, eta: t.eta || null, r: remindAt(t), at: Date.now(), ...(t.grp ? { grp: t.grp, age: t.age || '' } : {}), ...extra };
   LS.set('outbox', [...(LS.get('outbox') || []), { tp: cfg.t, g: cfg.gan, ev }].slice(-30));
-  flush();
+  LS.set('dbq', [...(LS.get('dbq') || []), { tp: cfg.t, ev }].slice(-30));
+  flush(); fbFlush();
 }
 const RECHECK = 15000;
 async function flush() {
@@ -169,6 +170,98 @@ async function flush() {
   } finally { flush.busy = false; }
 }
 window.addEventListener('online', flush);
+
+// ---------- database (Firebase Firestore, free plan): settings reach the teachers by themselves, trips are kept ----------
+// Spoken to through its web address, no library. Without a connection, or if it refuses, everything works as before (the link and ntfy).
+// The web key below is public by design: what may be read or written is decided by firestore.rules.
+const FB = { key: 'AIzaSyAPYghAqkjQskLZN1Cq_Xl3cBcI6hTEPQg', project: 'gan-tiyulim-db' };
+const FB_DOCS = `projects/${FB.project}/databases/(default)/documents`;
+const FB_URL = (['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://127.0.0.1:8085' : 'https://firestore.googleapis.com') + '/v1/' + FB_DOCS;
+const fv = v => v == null ? { nullValue: null } : typeof v === 'boolean' ? { booleanValue: v }
+  : typeof v === 'number' ? (Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v })
+  : typeof v === 'string' ? { stringValue: v } : Array.isArray(v) ? { arrayValue: { values: v.map(fv) } } : { mapValue: { fields: fmap(v) } };
+const fmap = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => [k, fv(v)]));
+const unf = v => !v || typeof v !== 'object' ? null : 'mapValue' in v ? unmap(v.mapValue.fields) : 'arrayValue' in v ? (v.arrayValue.values || []).map(unf)
+  : 'integerValue' in v ? +v.integerValue : 'doubleValue' in v ? +v.doubleValue : 'stringValue' in v ? v.stringValue : 'booleanValue' in v ? !!v.booleanValue : null;
+const unmap = f => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, unf(v)]));
+async function fbGet(t, mask = []) {
+  const r = await fetch(FB_URL + '/d/' + t + '?key=' + FB.key + mask.map(m => '&mask.fieldPaths=' + m).join(''), { cache: 'no-store' });
+  if (r.status === 404) return { none: true };
+  if (!r.ok) throw new Error(String(r.status));
+  const d = await r.json();
+  return { ...unmap(d.fields), updateTime: d.updateTime };
+}
+const fbCommit = writes => fetch(FB_URL + ':commit?key=' + FB.key, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ writes }), keepalive: true });
+const sha = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('');
+// the manager's secret for the database comes from her code and the kindergarten, and stays on her phone
+const fbBase = (t, code) => sha('gan-trips-db:' + t + ':' + code);
+const fbKey = (base, i) => sha(base + ':' + i);
+const tripPath = id => 'trips.`' + id + '`';
+const fbOld = {};
+// every report also goes to the database, one at a time in order; one already there, or a kindergarten not in the database, is dropped
+async function fbFlush() {
+  if (fbFlush.busy) return;
+  fbFlush.busy = true;
+  clearTimeout(fbFlush.t);
+  try {
+    for (;;) {
+      const q = (LS.get('dbq') || []).filter(x => x?.ev && Date.now() - x.ev.at < KEEP_H * 3600000);
+      LS.set('dbq', q.length ? q : null);
+      if (!q.length) break;
+      const { tp, ev } = q[0], name = FB_DOCS + '/d/' + tp;
+      const r = await fbCommit([
+        { update: { name, fields: { trips: { mapValue: { fields: { [ev.id]: fv(ev) } } } } }, updateMask: { fieldPaths: [tripPath(ev.id), ...(fbOld[tp] || []).filter(id => id !== ev.id).map(tripPath)] }, currentDocument: { exists: true } },
+        { update: { name: name + '/e/' + ev.id + '-' + ev.k + '-' + ev.at, fields: fmap(ev) }, currentDocument: { exists: false } }
+      ]).catch(() => null);
+      if (!r || r.status >= 500 || r.status === 429) { fbFlush.t = setTimeout(fbFlush, RECHECK + 200); break; }
+      if (r.ok) delete fbOld[tp];
+      LS.set('dbq', (LS.get('dbq') || []).filter(x => !(x.ev.id === ev.id && x.ev.k === ev.k && x.ev.at === ev.at)));
+    }
+  } finally { fbFlush.busy = false; }
+}
+window.addEventListener('online', fbFlush);
+// the manager's settings: create the kindergarten's document, or change it with the next key of her chain
+// one change at a time; a change made meanwhile on another phone is read again and retried once
+function fbPush(c, newBase) {
+  const run = async () => { for (let n = 0; n < 2; n++) { const r = await fbPushNow(c, newBase); if (r !== 'again') return r; } return false; };
+  return (fbPush.q = (fbPush.q || Promise.resolve()).then(run, run));
+}
+async function fbPushNow(c, newBase) {
+  const base = LS.get('dbBase:' + c.t), nb = newBase || base;
+  if (!c?.t || !nb) return false;
+  let d; try { d = await fbGet(c.t, ['i', 'ph']); } catch { return false; }
+  const name = FB_DOCS + '/d/' + c.t;
+  let w;
+  if (d.none) w = { update: { name, fields: fmap({ c, u: c.u, i: 0, ph: await sha(await fbKey(nb, 0)) }) }, currentDocument: { exists: false } };
+  else {
+    if (!base || !Number.isInteger(d.i)) return false;
+    const k = await fbKey(base, d.i);
+    if (await sha(k) !== d.ph) return false;
+    w = { update: { name, fields: fmap({ c, u: c.u, i: d.i + 1, ph: await sha(await fbKey(nb, d.i + 1)), k }) }, updateMask: { fieldPaths: ['c', 'u', 'i', 'ph', 'k'] }, currentDocument: { updateTime: d.updateTime } };
+  }
+  const r = await fbCommit([w]).catch(() => null);
+  if (r && (r.status === 409 || r.status === 400)) return 'again';
+  if (!r?.ok) return false;
+  LS.set('dbBase:' + c.t, nb);
+  return true;
+}
+// on opening: newer settings saved by the manager replace the ones from the link
+async function fbSync() {
+  if (!cfg?.t || Date.now() - (fbSync.at || 0) < 60000) return;
+  fbSync.at = Date.now();
+  const t = cfg.t;
+  let d; try { d = await fbGet(t, ['c', 'u', 'trips']); } catch { return; }
+  if (cfg?.t !== t) return;
+  if (d.none) { if (LS.get('dbBase:' + t) && await fbPush(cfg)) fbFlush(); return; }
+  fbOld[t] = Object.entries(d.trips || {}).filter(([, e]) => !(e?.at > Date.now() - 24 * 3600000)).map(([id]) => id);
+  const c = cleanConfig(d.c);
+  if (!c || c.t !== t) return;
+  if (c.u > cfg.u) {
+    cfg = c; LS.set('cfg', c); LS.set('sentU', c.u);
+    const typing = document.activeElement?.matches?.('input, textarea');
+    if (['pick', 'home', 'dash'].includes(screen) && !typing) render();
+  } else if (c.u === cfg.u && LS.get('dbBase:' + t)) markSent();
+}
 
 const remindAt = t => t.eta || t.start + (cfg?.remind || 120) * 60000;
 function icsFile(t) {
@@ -381,7 +474,8 @@ function lockScreen(pasteCard, target = 'setup') {
     if (!v) return toast('מה הקוד?');
     let h = ''; try { h = await pinHash(v); } catch { return toast('הדפדפן הזה לא תומך בבדיקת הקוד'); }
     if (h !== (cfg?.p || DEFAULT_PIN)) { $('#pin').value = ''; return toast('הקוד לא נכון'); }
-    session.set(); LS.set('dashKey', h); render(target);
+    if (cfg?.t) { try { LS.set('dbBase:' + cfg.t, await fbBase(cfg.t, v)); } catch { /* no database */ } }
+    session.set(); LS.set('dashKey', h); render(target); fbSync.at = 0; fbSync();
   };
   $('#unlock').onclick = go;
   $('#pin').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
@@ -515,17 +609,22 @@ function setupScreen() {
   if (cfg) $('#back').onclick = () => { history.replaceState(null, '', location.pathname + '#c=' + b64e(cfg)); render(); };
   if (cfg) $('#toDash').onclick = () => openDash();
   bindPaste(); bindUnsent();
+  // a second save on this screen builds on the first one (its code, its kindergarten)
+  let saved = null;
   $('#save').onclick = async () => {
     addNames(); addGroup();
     const np = $('#newPin').value.trim();
-    if (mustPin && !np) { $('#newPin').focus(); return toast('בחרי קוד מנהלת משלך: 4 עד 12 ספרות'); }
+    const cur = saved || c;
+    if (!cur.p && !np) { $('#newPin').focus(); return toast('בחרי קוד מנהלת משלך: 4 עד 12 ספרות'); }
     if (np && !/^\d{4,12}$/.test(np)) return toast('הקוד צריך להיות 4 עד 12 ספרות');
-    const nc = { gan: $('#gan').value.trim(), phone: $('#phone').value.trim(), remind, teachers: [...list], g: [...groups], ch, t: c.t || newTopic(), u: Date.now(), p: c.p || '' };
+    const nc = { gan: $('#gan').value.trim(), phone: $('#phone').value.trim(), remind, teachers: [...list], g: [...groups], ch, t: cur.t || newTopic(), u: Date.now(), p: cur.p || '' };
     if (!nc.gan) return toast('חסר שם המעון');
     if (nc.phone && !phoneOk(normPhone(nc.phone))) return toast('מספר הטלפון לא תקין');
+    let nb = null;
+    if (np) { try { nb = await fbBase(nc.t, np); } catch { /* no database */ } }
     if (np) { try { nc.p = await pinHash(np); } catch { return toast('הדפדפן הזה לא תומך בשינוי הקוד'); } $('#newPin').value = ''; toast('הקוד החדש נשמר'); }
     const edit = !!cfg;
-    cfg = nc; badLink = false; LS.set('cfg', nc); LS.set('extraTeachers', []);
+    cfg = saved = nc; badLink = false; LS.set('cfg', nc); LS.set('extraTeachers', []);
     if (LS.get('sentU') == null) LS.set('sentU', 0);
     $('#unsent')?.remove();
     if (np) LS.set('dashKey', nc.p);
@@ -550,7 +649,14 @@ function setupScreen() {
     $('#share').onclick = () => shareLink(nc);
     $('#copy').onclick = () => { markSent(); copyText(link, 'הקישור הועתק'); };
     $('#open').onclick = () => { history.replaceState(null, '', location.pathname + '#c=' + b64e(nc)); render(); };
-    $('#out').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#out').scrollIntoView({ behavior: 'smooth', block: 'start' });    fbPush(nc, nb).then(ok => {
+      if (!ok || cfg !== nc) return;
+      fbFlush();
+      if (!edit) return;
+      markSent();
+      const w = $('#out .warn');
+      if (w) { w.className = 'warn ok'; w.id = 'synced'; w.innerHTML = `${I.check}<span>השינוי נשמר. הגננות יקבלו אותו לבד בפעם הבאה שיפתחו את האפליקציה</span>`; }
+    });
   };
 }
 
@@ -843,11 +949,18 @@ function dashScreen() {
   const upd = () => { const u = $('#upd'); if (u) u.textContent = err ? 'אין חיבור. מנסה שוב' : last ? `עודכן ב-${hhmm(last)}` : ''; };
   async function load() {
     if (!cfg.t) { st = { out: [], back: [] }; return draw(); }
-    try {
-      const r = await fetch(NTFY + cfg.t + '/json?poll=1&since=' + KEEP_H + 'h', { cache: 'no-store' });
-      if (!r.ok) throw 0;
-      st = boardState((await r.text()).split('\n').filter(Boolean)); err = false; last = Date.now();
-    } catch { err = true; }
+    // the same reports come from ntfy and from the database: either one is enough
+    const [n, d] = await Promise.all([
+      fetch(NTFY + cfg.t + '/json?poll=1&since=' + KEEP_H + 'h', { cache: 'no-store' }).then(r => r.ok ? r.text() : null, () => null),
+      fbGet(cfg.t, ['trips']).catch(() => null)
+    ]);
+    if (n == null && !d) err = true;
+    else {
+      const from = Date.now() - KEEP_H * 3600000;
+      const db = Object.values(d?.trips || {}).filter(e => e?.at > from).sort((a, b) => a.at - b.at)
+        .map(e => JSON.stringify({ event: 'message', time: Math.floor(e.at / 1000), message: JSON.stringify(e) }));
+      st = boardState([...(n || '').split('\n').filter(Boolean), ...db]); err = false; last = Date.now();
+    }
     if (screen === 'dash') { const y = scrollY; draw(); scrollTo(0, y); }
   }
   draw(); load();
@@ -863,10 +976,12 @@ window.addEventListener('hashchange', () => { cfg = readConfig(); stripSetup(); 
 const resync = () => { if (screen === 'setup' && !wantsSetup() && cfg) return; const c = readConfig(); if (c) cfg = c; if (route() !== screen) render(); };
 window.addEventListener('storage', e => { if (!e.key || ['trip', 'me', 'cfg', 'showDone', 'extraTeachers'].includes(e.key)) resync(); });
 window.addEventListener('pageshow', e => { if (e.persisted) resync(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { resync(); flush(); flushAlerts(); if (screen === 'dash') dashScreen.load?.(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { resync(); flush(); flushAlerts(); fbFlush(); fbSync(); if (screen === 'dash') dashScreen.load?.(); } });
 stripSetup();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (badLink && cfg) setTimeout(() => toast('הקישור לא שלם. נשארות ההגדרות הקודמות'), 300);
 render();
 flush();
 flushAlerts();
+fbFlush();
+fbSync();

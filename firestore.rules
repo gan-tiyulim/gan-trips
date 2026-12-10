@@ -1,0 +1,29 @@
+rules_version = '2';
+// One document per kindergarten, d/{t}: its settings (c), the trips of the last day (trips) and its event history (d/{t}/e).
+// t is the long random code inside the kindergarten's link, so only phones that got the link can reach it.
+// Settings are changed only by the manager: each change shows the key whose hash is in ph (derived from her code,
+// never stored) and leaves the hash of the next key, so a key seen in the document is already used up.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function hex(s) { return hashing.sha256(s).toHexString().lower(); }
+    function okDoc(d) {
+      return d.keys().hasOnly(['c', 'u', 'i', 'ph', 'k', 'trips'])
+        && d.c is map && d.u is int && d.i is int && d.ph is string && d.ph.size() == 64
+        && (!('trips' in d) || (d.trips is map && d.trips.size() <= 500));
+    }
+    match /d/{t} {
+      allow get: if t.matches('gan[a-z0-9]{20,40}');
+      allow create: if t.matches('gan[a-z0-9]{20,40}') && okDoc(request.resource.data) && request.resource.data.i == 0;
+      allow update: if okDoc(request.resource.data) && (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['trips'])
+        || (request.resource.data.k is string && hex(request.resource.data.k) == resource.data.ph
+            && request.resource.data.i == resource.data.i + 1));
+      match /e/{id} {
+        allow get, list: if true;
+        allow create: if exists(/databases/$(database)/documents/d/$(t))
+          && request.resource.data.keys().hasOnly(['v', 'k', 'id', 'by', 'dest', 'kids', 'staff', 'back', 'start', 'eta', 'r', 'at', 'grp', 'age'])
+          && request.resource.data.k in ['out', 'back', 'cancel'] && request.resource.data.id is string;
+      }
+    }
+  }
+}

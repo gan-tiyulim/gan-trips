@@ -4,7 +4,8 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 tests/ui.test.js",
     "test:live": "node --test --test-concurrency=1 tests/board.test.js",
-    "test:all": "npm test && npm run test:live"
+    "test:all": "npm test && npm run test:live",
+    "test:db": "firebase emulators:exec --only firestore --project gan-tiyulim-db \"node --test --test-concurrency=1 --test-name-pattern=database tests/ui.test.js\""
   },
   "devDependencies": {
     "playwright-core": "1.47.2"

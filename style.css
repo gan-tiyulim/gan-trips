@@ -149,6 +149,7 @@ input[type=time]::-webkit-calendar-picker-indicator{display:none}
 .warn{display:flex;gap:10px;align-items:center;background:rgba(255,255,255,.95);color:#be123c;border-radius:16px;padding:12px 14px;margin-top:12px;font-weight:700;font-size:15px;animation:shake .5s var(--ease)}
 .ready .warn{background:#fff1f2;justify-content:center;animation:none}
 .warn svg{font-size:22px}
+.warn.ok{color:#047857;background:#e3f8ef;animation:none}
 @keyframes shake{25%{transform:translateX(4px)}75%{transform:translateX(-4px)}}
 .remind .ch{margin-bottom:14px}
 

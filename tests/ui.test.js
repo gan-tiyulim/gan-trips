@@ -26,8 +26,10 @@ before(async () => {
 after(async () => { await browser?.close(); server?.kill(); });
 
 // A phone with a fake relay that records every request; `down` makes it fail like a lost connection.
-async function phone({ device = 'iPhone 13', cfg = CFG } = {}) {
+// `db`: talk to the database emulator (npm run test:db); otherwise the database is unreachable, as without a connection
+async function phone({ device = 'iPhone 13', cfg = CFG, db = false } = {}) {
   const ctx = await browser.newContext({ ...devices[device], serviceWorkers: 'block' });
+  if (!db) await ctx.route(/127\.0\.0\.1:8085/, r => r.abort('connectionrefused'));
   const net = { reqs: [], down: false, sent: [] };
   await ctx.route(/ntfy\.sh/, async r => {
     const q = r.request();
@@ -434,6 +436,66 @@ test('a daycare with one kindergarten picks it by itself; one without any works 
   await none.locator('.name', { hasText: 'רינה' }).tap();
   assert.equal(await none.locator('#grps').count(), 0);
   await none.context().close();
+});
+
+// ---------- the database, against the Firestore emulator with the real rules (npm run test:db) ----------
+const DB = !!process.env.FIRESTORE_EMULATOR_HOST;
+const NO_DB = !DB && 'needs the database emulator: npm run test:db';
+const FBR = 'http://127.0.0.1:8085/v1/projects/gan-tiyulim-db/databases/(default)/documents';
+const dbTopic = () => 'gandb' + Math.random().toString(36).slice(2, 12).padEnd(10, 'x') + Date.now().toString(36);
+const hex = s => require('node:crypto').createHash('sha256').update(s).digest('hex');
+const fv = v => v == null ? { nullValue: null } : typeof v === 'number' ? { integerValue: String(v) } : typeof v === 'string' ? { stringValue: v }
+  : Array.isArray(v) ? { arrayValue: { values: v.map(fv) } } : { mapValue: { fields: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fv(x)])) } };
+const commit = (...writes) => fetch(FBR + ':commit?key=test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ writes }) }).then(r => r.status);
+const docW = (path, data, mask) => ({ update: { name: 'projects/gan-tiyulim-db/databases/(default)/documents/' + path, fields: fv(data).mapValue.fields }, ...(mask ? { updateMask: { fieldPaths: mask } } : {}) });
+
+test('database: a manager\'s change reaches a teacher with the old link by itself, trips are kept and shown on the board', { skip: NO_DB }, async () => {
+  const c = { ...CFG, t: dbTopic() };
+  const m = await phone({ cfg: c, db: true });
+  const g = await phone({ cfg: c, db: true });
+  await m.waitForSelector('#admin'); await m.tap('#admin');
+  await m.fill('#pin', '916839'); await m.tap('#unlock');
+  await m.waitForSelector('#save');
+  await m.fill('#phone', '0529999999'); await m.fill('#newPin', '1357'); await m.tap('#save');
+  await m.waitForSelector('#synced');
+  assert.match(await m.textContent('#synced'), /הגננות יקבלו אותו לבד/);
+  assert.doesNotMatch(await m.textContent('.ready'), /עד ששולחים/);
+  // a second change is proven with the next key of her chain
+  await m.evaluate(() => document.querySelector('#out').replaceChildren());
+  await m.fill('#phone', '0527777777'); await m.tap('#save');
+  await m.waitForSelector('#synced');
+  await m.tap('#dashOpen'); await m.waitForSelector('.db');
+  assert.equal(await m.locator('#unsent').count(), 0, 'no "send the new link" card: the teachers get it by themselves');
+
+  await g.reload();
+  await until(async () => (await ls(g, 'cfg'))?.phone === '0527777777', 'the teacher has the new number', 15000);
+  await out(g);
+  assert.ok(g.net.sent[0].includes('972527777777'), 'her WhatsApp goes to the new number: ' + g.net.sent[0]);
+  await until(async () => !(await ls(g, 'dbq')), 'the trip is in the database');
+
+  // ntfy (faked here) returns nothing: the board shows the trip from the database
+  await m.reload(); await m.waitForSelector('.db');
+  await until(async () => (await m.textContent('.db')).includes('הספרייה'), 'the board shows the trip');
+  const hist = await fetch(FBR + '/d/' + c.t + '/e?key=test').then(r => r.json());
+  assert.deepEqual(hist.documents.map(d => d.fields.k.stringValue), ['out'], 'kept in the history');
+  await m.context().close(); await g.context().close();
+});
+
+test('database rules: only the manager\'s key changes the settings, a used key does not work again, anyone with the link adds trips', { skip: NO_DB }, async () => {
+  const t = dbTopic(), base = hex('gan-trips-db:' + t + ':1357'), k = i => hex(base + ':' + i);
+  const c = { ...CFG, t, u: 5 };
+  assert.equal(await commit(docW('d/' + t, { c, u: 5, i: 0, ph: hex(k(0)) })), 200, 'created');
+  assert.equal(await commit(docW('d/' + t, { c: { ...c, phone: '0500000000' }, u: 6 }, ['c', 'u'])), 403, 'no key: refused');
+  assert.equal(await commit(docW('d/' + t, { c, u: 6, i: 1, ph: hex(k(1)), k: k(1) }, ['c', 'u', 'i', 'ph', 'k'])), 403, 'wrong key: refused');
+  assert.equal(await commit(docW('d/' + t, { c, u: 6, i: 1, ph: hex(k(1)), k: k(0) }, ['c', 'u', 'i', 'ph', 'k'])), 200, 'her key');
+  assert.equal(await commit(docW('d/' + t, { c, u: 7, i: 2, ph: hex('x'), k: k(0) }, ['c', 'u', 'i', 'ph', 'k'])), 403, 'the used key, seen in the document: refused');
+  assert.equal(await commit(docW('d/' + t, { c, u: 7, i: 1, ph: hex(k(1)) }, ['c', 'u', 'i', 'ph'])), 403, 'the chain does not go back');
+  assert.equal(await commit(docW('d/' + t, { trips: { a1: { k: 'out', at: 1 } } }, ['trips.a1'])), 200, 'a trip');
+  assert.equal(await commit(docW('d/' + t + '/e/a1-out-1', { v: 1, k: 'out', id: 'a1', at: 1 })), 200, 'its history');
+  assert.equal(await commit(docW('d/' + t + '/e/a1-out-1', { v: 1, k: 'back', id: 'a1', at: 1 }), ), 403, 'history is never rewritten');
+  assert.equal(await commit(docW('d/' + dbTopic() + '/e/a1-out-1', { v: 1, k: 'out', id: 'a1', at: 1 })), 403, 'no history for a kindergarten not in the database');
+  assert.equal(await commit(docW('d/' + dbTopic(), { c, u: 1, i: 3, ph: hex('x') })), 403, 'a new document starts its chain at 0');
+  assert.equal((await fetch(FBR + '/d?key=test')).status, 403, 'nobody lists the kindergartens');
 });
 
 test('no page errors in any test', () => assert.deepEqual(errors, []));
