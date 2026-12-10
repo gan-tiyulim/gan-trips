@@ -224,6 +224,7 @@ input[type=time]::-webkit-calendar-picker-indicator{display:none}
 .rr+.rr{border-top:1px solid var(--line)}
 .rk{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:18px;background:#e3f8ef;color:#047857}
 .rr.bad .rk{background:#ffe4e6;color:#be123c}
+.rk.away{background:#fff3d6;color:#b45309}
 .rr div{flex:1;min-width:0}.rr b{display:block;font-size:17px}.rr div span{display:block;font-size:14.5px;color:var(--muted)}
 .rr.bad div span{color:#be123c;font-weight:700}
 .rr time{font-size:16px;font-weight:700;color:#47466e}

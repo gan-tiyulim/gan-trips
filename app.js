@@ -42,7 +42,8 @@ const LS = { get: k => { try { return JSON.parse(store.get(k)); } catch { return
 const NAME_MAX = 30;
 const GROUPS_MAX = 30;
 // a kindergarten (class) inside the daycare, with its age group
-const grpLabel = (n, a) => n ? (a ? `${n} (${a})` : n) : '';
+// the age is isolated left-to-right so "2–3" is not shown as "3–2" in Hebrew text
+const grpLabel = (n, a) => n ? (a ? `${n} (\u2066${a}\u2069)` : n) : '';
 const cleanName = n => typeof n === 'string' ? [...n.replace(/\s+/g, ' ').trim()].slice(0, NAME_MAX).join('') : '';
 function cleanConfig(c) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null;

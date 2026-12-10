@@ -13,6 +13,7 @@ const BASE = `http://127.0.0.1:${PORT}/`;
 const CHROME = process.env.CHROME || ['/home/ubuntu/.local/bin/google-chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(p => fs.existsSync(p));
 const TOPIC = 'ganuitest' + Math.random().toString(36).slice(2, 12).padEnd(10, 'x') + 'abcde';
 const CFG = { gan: 'גן הצב', phone: '0501234567', remind: 120, teachers: ['רינה', 'דנה'], ch: '', t: TOPIC, u: 1, p: '' };
+const plain = s => String(s).replace(/[\u2066-\u2069]/g, '');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let server, browser;
 const errors = [];
@@ -46,7 +47,8 @@ async function phone({ device = 'iPhone 13', cfg = CFG } = {}) {
 const ls = (p, k) => p.evaluate(k => JSON.parse(localStorage.getItem(k)), k);
 const toastIs = async (p, text) => { await p.waitForFunction(t => !document.querySelector('#toast').hidden && document.querySelector('#toast').textContent === t, text); };
 const posts = (p, f = () => true) => p.net.reqs.filter(r => r.method === 'POST').map(r => ({ url: r.url, ...JSON.parse(r.body) })).filter(f);
-const dels = p => p.net.reqs.filter(r => r.method === 'DELETE').map(r => r.url);
+// a cancel cut off by leaving for WhatsApp may be sent again; one per alert is what counts
+const dels = p => [...new Set(p.net.reqs.filter(r => r.method === 'DELETE').map(r => r.url))];
 // A request cut off by leaving for WhatsApp is retried after the app's 15 s recheck, hence the 25 s default.
 async function until(fn, what, ms = 25000, info) { const end = Date.now() + ms; while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(150); } assert.fail('timed out: ' + what + (info ? ' | ' + JSON.stringify(await info()) : '')); }
 async function out(p, { name = 'רינה', dest = 'הספרייה', kids = 12, staff = 2, eta } = {}) {
@@ -359,6 +361,79 @@ test('after a change the manager is told, until she sends the new link, that tea
   assert.equal(await p.locator('#unsent').count(), 0, 'gone once sent');
   assert.equal((await ls(p, 'cfg')).phone, '0529999999');
   await p.context().close();
+});
+
+test('a daycare with kindergartens: the manager lists them with ages, each trip says which one went, the board shows them', async () => {
+  const m = await phone();
+  await m.waitForSelector('#admin'); await m.tap('#admin');
+  await m.fill('#pin', '916839'); await m.tap('#unlock');
+  await m.waitForSelector('#gName');
+  assert.match(await m.textContent('#gChips'), /אין חלוקה לגנים/);
+  await m.tap('#gAdd'); await toastIs(m, 'מה שם הגן?');
+  await m.fill('#gName', 'חצב'); await m.fill('#gAge', '2–3'); await m.tap('#gAdd');
+  await m.fill('#gName', 'רימון'); await m.fill('#gAge', '3–4'); await m.press('#gAge', 'Enter');
+  assert.match(plain(await m.textContent('#gChips')), /חצב \(2–3\).*רימון \(3–4\)/);
+  await m.fill('#newPin', '1357'); await m.tap('#save');
+  await m.waitForSelector('#lnk');
+  const link = (await m.textContent('#lnk')).trim();
+  assert.deepEqual((await ls(m, 'cfg')).g, [{ n: 'חצב', a: '2–3' }, { n: 'רימון', a: '3–4' }]);
+
+  const g = await phone({ cfg: null });
+  g.link = link;
+  await g.goto(link);
+  await g.locator('.name', { hasText: 'דנה' }).tap();
+  await g.waitForSelector('#grps');
+  assert.equal(await g.locator('#grps button').count(), 2);
+  await g.fill('#dest', 'החורשה'); await g.fill('#kids', '9'); await g.fill('#staff', '2'); await g.fill('#eta', '23:59');
+  await g.tap('#go'); await toastIs(g, 'איזה גן יוצא?');
+  assert.equal(await ls(g, 'trip'), null, 'no trip without a kindergarten');
+  await g.locator('#grps button', { hasText: 'חצב' }).tap();
+  await g.tap('#go'); await g.waitForURL(/wa\.me/);
+  const wa = plain(decodeURIComponent(g.net.sent[0]));
+  for (const s of ['מעון: גן הצב', 'גן: חצב (2–3)', 'גננת: דנה', 'יעד: החורשה', 'ילדים: 9']) assert.ok(wa.includes(s), s);
+  const rep = await until(() => posts(g, x => x.url.endsWith('/' + TOPIC))[0], 'report');
+  assert.equal(rep.grp, 'חצב'); assert.equal(rep.age, '2–3');
+  const boss = await until(() => posts(g, x => x.topic === TOPIC + 'm')[0], 'manager alert');
+  assert.equal(boss.title, 'חצב: דנה עוד לא חזרה מהטיול');
+  await g.goto(link); await g.waitForSelector('#back');
+  assert.match(await g.textContent('.pill'), /חצב · בטיול עכשיו/);
+  await g.tap('#back'); await g.waitForURL(/wa\.me/);
+  assert.ok(plain(decodeURIComponent(g.net.sent.at(-1))).includes('גן: חצב (2–3)'), 'the return message names it too');
+
+  // the same teacher takes another kindergarten next time
+  await g.goto(link); await g.tap('#new'); await g.waitForSelector('#grps');
+  assert.equal(await g.getAttribute('#grps button.on', 'data-grp'), 'חצב', 'her last one is picked for her');
+  await g.locator('#grps button', { hasText: 'רימון' }).tap();
+  await g.tap('#go'); await g.waitForURL(/wa\.me/);
+  assert.ok(plain(decodeURIComponent(g.net.sent.at(-1))).includes('גן: רימון (3–4)'));
+  await g.goto(link); await g.waitForSelector('#back');
+  assert.equal((await ls(g, 'trip')).grp, 'רימון');
+
+  // the board shows every kindergarten of the daycare
+  const now = Date.now(), line = e => JSON.stringify({ event: 'message', time: Math.floor(now / 1000), message: JSON.stringify({ v: 1, by: 'דנה', dest: 'החורשה', kids: 9, staff: 2, start: now - 3600000, at: now, ...e }) });
+  await m.route(new RegExp(TOPIC + '/json'), r => r.fulfill({ body: [line({ k: 'out', id: 'a', grp: 'רימון', age: '3–4', r: now + 3600000 }), line({ k: 'out', id: 'b', by: 'רינה', grp: 'חצב', age: '2–3', r: now - 60000 })].join('\n'), headers: { 'access-control-allow-origin': '*' } }));
+  await m.tap('#dashOpen');
+  await m.waitForSelector('#grpBoard');
+  const rows = (await m.locator('#grpBoard .rr').allTextContents()).map(plain);
+  assert.match(rows[0], /חצב \(2–3\).*מאחרים לחזור/);
+  assert.match(rows[1], /רימון \(3–4\).*בטיול, 9 ילדים/);
+  assert.match(await m.textContent('.bs h1'), /קבוצה אחת עוד לא חזרה|חצב עוד לא חזרו/);
+  assert.match(plain(await m.textContent('article.gc.late')), /חצב \(2–3\).*רינה/);
+  await g.context().close(); await m.context().close();
+});
+
+test('a daycare with one kindergarten picks it by itself; one without any works as before', async () => {
+  const one = await phone({ cfg: { ...CFG, g: [{ n: 'שקד', a: '' }] } });
+  await one.locator('.name', { hasText: 'רינה' }).tap();
+  assert.equal(await one.getAttribute('#grps button', 'aria-pressed'), 'true');
+  await one.fill('#dest', 'הגינה'); await one.fill('#kids', '5'); await one.fill('#staff', '1');
+  await one.tap('#go'); await one.waitForURL(/wa\.me/);
+  assert.ok(plain(decodeURIComponent(one.net.sent[0])).includes('גן: שקד'));
+  await one.context().close();
+  const none = await phone();
+  await none.locator('.name', { hasText: 'רינה' }).tap();
+  assert.equal(await none.locator('#grps').count(), 0);
+  await none.context().close();
 });
 
 test('no page errors in any test', () => assert.deepEqual(errors, []));
