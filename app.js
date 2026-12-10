@@ -40,6 +40,9 @@ const store = {
 const LS = { get: k => { try { return JSON.parse(store.get(k)); } catch { return null; } }, set: (k, v) => v == null ? store.del(k) : store.set(k, JSON.stringify(v)) };
 
 const NAME_MAX = 30;
+const GROUPS_MAX = 30;
+// a kindergarten (class) inside the daycare, with its age group
+const grpLabel = (n, a) => n ? (a ? `${n} (${a})` : n) : '';
 const cleanName = n => typeof n === 'string' ? [...n.replace(/\s+/g, ' ').trim()].slice(0, NAME_MAX).join('') : '';
 function cleanConfig(c) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
@@ -47,7 +50,9 @@ function cleanConfig(c) {
   const teachers = [...new Set((Array.isArray(c.teachers) ? c.teachers : []).map(cleanName).filter(Boolean))];
   if (!gan && !teachers.length) return null;
   const remind = Math.round(+c.remind);
-  return { gan, phone: typeof c.phone === 'string' || typeof c.phone === 'number' ? String(c.phone).trim() : '', remind: remind >= 5 && remind <= 1440 ? remind : 120, teachers, ch: c.ch === 'sms' ? 'sms' : '', t: typeof c.t === 'string' && /^[A-Za-z0-9_-]{20,64}$/.test(c.t) ? c.t : '', u: +c.u || 0, p: typeof c.p === 'string' && /^[0-9a-f]{64}$/.test(c.p) ? c.p : '' };
+  const seen = new Set(), g = (Array.isArray(c.g) ? c.g : []).map(x => ({ n: cleanName(x?.n), a: cleanName(x?.a).slice(0, 20) }))
+    .filter(x => x.n && !seen.has(x.n) && seen.add(x.n)).slice(0, GROUPS_MAX);
+  return { g, gan, phone: typeof c.phone === 'string' || typeof c.phone === 'number' ? String(c.phone).trim() : '', remind: remind >= 5 && remind <= 1440 ? remind : 120, teachers, ch: c.ch === 'sms' ? 'sms' : '', t: typeof c.t === 'string' && /^[A-Za-z0-9_-]{20,64}$/.test(c.t) ? c.t : '', u: +c.u || 0, p: typeof c.p === 'string' && /^[0-9a-f]{64}$/.test(c.p) ? c.p : '' };
 }
 
 // ---------- manager code: only its hash is kept (in the app for the default code, in the link once she changes it) ----------
@@ -98,7 +103,7 @@ const setMe = n => n ? store.set('me', n) : store.del('me');
 function getTrip() {
   const t = LS.get('trip');
   if (!t || typeof t !== 'object' || !(+t.start > 0)) return null;
-  return { start: +t.start, dest: String(t.dest ?? ''), kids: Math.max(0, Math.round(+t.kids) || 0), staff: Math.max(0, Math.round(+t.staff) || 0), eta: +t.eta > 0 ? +t.eta : null, by: typeof t.by === 'string' && t.by ? t.by : me() || '' };
+  return { start: +t.start, dest: String(t.dest ?? ''), kids: Math.max(0, Math.round(+t.kids) || 0), staff: Math.max(0, Math.round(+t.staff) || 0), eta: +t.eta > 0 ? +t.eta : null, by: typeof t.by === 'string' && t.by ? t.by : me() || '', grp: cleanName(t.grp), age: cleanName(t.age).slice(0, 20) };
 }
 const sameDay = (a, b = Date.now()) => new Date(a).toDateString() === new Date(b).toDateString();
 const hhmm = d => new Date(d).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -128,7 +133,7 @@ const newTopic = () => 'gan' + [...crypto.getRandomValues(new Uint8Array(24))].m
 const tripId = t => String(t.start) + '-' + [...String(t.by || '')].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36);
 function report(k, t, extra = {}) {
   if (!cfg?.t) return;
-  const ev = { v: 1, k, id: tripId(t), by: t.by || me() || '', dest: t.dest, kids: t.kids, staff: t.staff, start: t.start, eta: t.eta || null, r: remindAt(t), at: Date.now(), ...extra };
+  const ev = { v: 1, k, id: tripId(t), by: t.by || me() || '', dest: t.dest, kids: t.kids, staff: t.staff, start: t.start, eta: t.eta || null, r: remindAt(t), at: Date.now(), ...(t.grp ? { grp: t.grp, age: t.age || '' } : {}), ...extra };
   LS.set('outbox', [...(LS.get('outbox') || []), { tp: cfg.t, g: cfg.gan, ev }].slice(-30));
   flush();
 }
@@ -211,7 +216,7 @@ function scheduleAlerts(t) {
   const at = remindAt(t), id = tripId(t);
   queueAlerts([
     { tp: alertTopic(t.by), sid: 't' + id, at, title: 'עבר זמן החזרה מהטיול', message: `חזרתם מ${t.dest}? לסמן "חזרנו לגן" באפליקציה`, click: linkFor(cfg) },
-    { tp: alertTopic(), sid: 'm' + id, at: at + GRACE, title: `${t.by} עוד לא חזרה מהטיול`, message: `${t.dest}, ${t.kids} ילדים. הייתה אמורה לחזור ב-${hhmm(at)}`, click: linkFor(cfg) + '&dash' },
+    { tp: alertTopic(), sid: 'm' + id, at: at + GRACE, title: `${t.grp ? t.grp + ': ' : ''}${t.by} עוד לא חזרה מהטיול`, message: `${t.dest}, ${t.kids} ילדים. הייתה אמורה לחזור ב-${hhmm(at)}`, click: linkFor(cfg) + '&dash' },
   ]);
 }
 const cancelAlerts = t => queueAlerts([{ tp: alertTopic(t.by), sid: 't' + tripId(t), del: 1 }, { tp: alertTopic(), sid: 'm' + tripId(t), del: 1 }]);
@@ -264,7 +269,8 @@ function alertSheet(who) {
   $('#store').focus();
 }
 
-const outMsg = t => `🚌 *יציאה לטיול*\nגן: ${cfg.gan}\nגננת: ${t.by || me()}\nיעד: ${t.dest}\nילדים: ${t.kids}\nאנשי צוות: ${t.staff}\nשעת יציאה: ${when(t.start)}` + (t.eta ? `\nחזרה משוערת: ${when(t.eta, t.start)}` : '');
+const placeLines = t => t.grp ? `מעון: ${cfg.gan}\nגן: ${grpLabel(t.grp, t.age)}` : `גן: ${cfg.gan}`;
+const outMsg = t => `🚌 *יציאה לטיול*\n${placeLines(t)}\nגננת: ${t.by || me()}\nיעד: ${t.dest}\nילדים: ${t.kids}\nאנשי צוות: ${t.staff}\nשעת יציאה: ${when(t.start)}` + (t.eta ? `\nחזרה משוערת: ${when(t.eta, t.start)}` : '');
 
 I.x = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 I.home = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 01-1 1h-5v-6h-6v6H4a1 1 0 01-1-1z"/></svg>';
@@ -415,7 +421,7 @@ function welcomeScreen(pasteCard) {
 function setupScreen() {
   const c = cfg || { gan: '', phone: '', teachers: [], remind: 120, p: '', ch: '' };
   let ch = c.ch || '';
-  let list = [...new Set([...c.teachers, ...extras()])], remind = c.remind || 120;
+  let list = [...new Set([...c.teachers, ...extras()])], remind = c.remind || 120, groups = [...(c.g || [])];
   const pasteCard = `<section class="card">
         ${head(I.link, badLink ? 'הקישור שנפתח לא שלם' : 'אני גננת: יש לי קישור מהמנהלת', badLink ? 'כנראה חסר בו חלק. אפשר להדביק כאן את הקישור המלא, או לבקש מהמנהלת לשלוח שוב' : 'לוחצים על הקישור שהמנהלת שלחה בוואטסאפ, או מדביקים אותו כאן', 'g')}
         <div class="addrow">${inp(I.link, '<input id="paste" dir="ltr" inputmode="url" autocomplete="off" placeholder="https://...">')}<button type="button" class="sq" id="pasteOk" aria-label="פתיחה">${I.check}</button></div>
@@ -436,6 +442,12 @@ function setupScreen() {
         ${head(I.users, 'הגננות', 'גננת חדשה יכולה גם להוסיף את עצמה', 'p')}
         <div class="chips" id="chips"></div>
         <div class="addrow">${inp(I.plus, `<input id="teachers" placeholder="שם של גננת">`)}<button type="button" class="sq" id="tAdd" aria-label="הוספה">${I.plus}</button></div>
+      </section>
+      <section class="card">
+        ${head(I.home, 'הגנים במעון', 'לא חובה. במעון עם כמה גנים: מוסיפים כל גן והגיל שלו, והגננת בוחרת בכל יציאה איזה גן יצא', 'o')}
+        <div class="chips" id="gChips"></div>
+        <div class="addrow">${inp(I.home, '<input id="gName" maxlength="40" placeholder="שם הגן, למשל: גן חצב">')}<button type="button" class="sq" id="gAdd" aria-label="הוספת גן">${I.plus}</button></div>
+        ${inp(I.kid, '<input id="gAge" maxlength="20" placeholder="גיל, לא חובה. למשל: 2–3">')}
       </section>
       <section class="card">
         ${head(I.wa, 'מספר קב"ט המועצה', 'לכאן יגיעו הודעות היציאה והחזרה. אם משאירים ריק, הגננת בוחרת למי לשלוח', 'g')}
@@ -462,6 +474,17 @@ function setupScreen() {
     $('#chips').innerHTML = list.length ? list.map((n, i) => `<span class="chipx" style="--c:${color(n)}">${avatar(n, 'xs')}${esc(n)}<button type="button" data-rm="${i}" aria-label="הסרה">${I.x}</button></span>`).join('') : '<span class="empty">עוד לא נוספו גננות</span>';
     app.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { const n = list.splice(+b.dataset.rm, 1)[0]; drawChips(); if (saveList()) toast(`${n} נמחקה מהרשימה`); });
   };
+  const drawGroups = () => {
+    $('#gChips').innerHTML = groups.length ? groups.map((g, i) => `<span class="chipx" style="--c:${color(g.n)}">${esc(grpLabel(g.n, g.a))}<button type="button" data-grm="${i}" aria-label="הסרת ${esc(g.n)}">${I.x}</button></span>`).join('') : '<span class="empty">אין חלוקה לגנים</span>';
+    app.querySelectorAll('[data-grm]').forEach(b => b.onclick = () => { groups.splice(+b.dataset.grm, 1); drawGroups(); });
+  };
+  const addGroup = () => {
+    const n = cleanName($('#gName').value), a = cleanName($('#gAge').value).slice(0, 20);
+    if (!n) return false;
+    const i = groups.findIndex(g => g.n === n);
+    if (i >= 0) groups[i] = { n, a: a || groups[i].a }; else if (groups.length < GROUPS_MAX) groups.push({ n, a });
+    $('#gName').value = ''; $('#gAge').value = ''; drawGroups(); return true;
+  };
   const saveList = () => {
     if (!cfg) return false;
     cfg = { ...cfg, teachers: [...list], t: cfg.t || newTopic(), u: Date.now() };
@@ -474,7 +497,9 @@ function setupScreen() {
     $('#teachers').value = ''; drawChips(); if (v.length) saveList(); return v.length;
   };
   const drawSeg = () => app.querySelectorAll('[data-r]').forEach(b => b.classList.toggle('on', +b.dataset.r === remind));
-  drawChips(); drawSeg();
+  drawChips(); drawSeg(); drawGroups();
+  $('#gAdd').onclick = () => { if (!addGroup()) toast('מה שם הגן?'); $('#gName').focus(); };
+  ['#gName', '#gAge'].forEach(id => $(id).onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (!addGroup()) toast('מה שם הגן?'); $('#gName').focus(); } });
   $('#tAdd').onclick = () => { addNames(); $('#teachers').focus(); };
   $('#teachers').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addNames(); } };
   // a pasted list (one name per line) must not be glued together: an input drops the line breaks
@@ -490,11 +515,11 @@ function setupScreen() {
   if (cfg) $('#toDash').onclick = () => openDash();
   bindPaste(); bindUnsent();
   $('#save').onclick = async () => {
-    addNames();
+    addNames(); addGroup();
     const np = $('#newPin').value.trim();
     if (mustPin && !np) { $('#newPin').focus(); return toast('בחרי קוד מנהלת משלך: 4 עד 12 ספרות'); }
     if (np && !/^\d{4,12}$/.test(np)) return toast('הקוד צריך להיות 4 עד 12 ספרות');
-    const nc = { gan: $('#gan').value.trim(), phone: $('#phone').value.trim(), remind, teachers: [...list], ch, t: c.t || newTopic(), u: Date.now(), p: c.p || '' };
+    const nc = { gan: $('#gan').value.trim(), phone: $('#phone').value.trim(), remind, teachers: [...list], g: [...groups], ch, t: c.t || newTopic(), u: Date.now(), p: c.p || '' };
     if (!nc.gan) return toast('חסר שם המעון');
     if (nc.phone && !phoneOk(normPhone(nc.phone))) return toast('מספר הטלפון לא תקין');
     if (np) { try { nc.p = await pinHash(np); } catch { return toast('הדפדפן הזה לא תומך בשינוי הקוד'); } $('#newPin').value = ''; toast('הקוד החדש נשמר'); }
@@ -577,10 +602,13 @@ function homeScreen() {
   const last = LS.get('last') || {};
   const h = new Date().getHours();
   const greet = h < 12 ? 'בוקר טוב' : h < 17 ? 'צהריים טובים' : 'ערב טוב';
+  const gs = cfg?.g || [];
+  let grp = gs.length === 1 ? gs[0].n : gs.some(g => g.n === store.get('grp')) ? store.get('grp') : '';
   app.innerHTML = `
     ${hero({ kind: 'home', user: me(), body: `<p class="pre">${greet},</p><h1>${esc(me())}</h1>` })}
     <div class="body">
       <section class="card">
+        ${gs.length ? `<div class="field"><span class="lbl" id="grpL">איזה גן יוצא?</span><div class="seg quick" id="grps" role="group" aria-labelledby="grpL">${gs.map(g => `<button type="button" data-grp="${esc(g.n)}" aria-pressed="${g.n === grp}"${g.n === grp ? ' class="on"' : ''}>${esc(grpLabel(g.n, g.a))}</button>`).join('')}</div></div>` : ''}
         <div class="field"><label class="lbl" for="dest">לאן יוצאים?</label>${inp(I.pin, `<input id="dest" placeholder="למשל: הגינה הציבורית" value="${esc(last.dest || '')}">`)}
           ${dests().length ? `<div class="seg quick" id="dests">${dests().map(d => `<button type="button" data-dest="${esc(d)}"${d === last.dest ? ' class="on"' : ''}>${esc(d)}</button>`).join('')}</div>` : ''}</div>
         <div class="grid2">
@@ -598,6 +626,7 @@ function homeScreen() {
   $('#switch').onclick = () => { setMe(null); render(); };
   if ($('#alerts')) $('#alerts').onclick = () => alertSheet(me());
   const pick = (box, b) => { box.querySelectorAll('button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); };
+  app.querySelectorAll('[data-grp]').forEach(b => b.onclick = () => { grp = b.dataset.grp; pick($('#grps'), b); });
   app.querySelectorAll('[data-dest]').forEach(b => b.onclick = () => { $('#dest').value = b.dataset.dest; pick($('#dests'), b); });
   $('#dest').oninput = () => $('#dests') && pick($('#dests'), [...$('#dests').children].find(b => b.dataset.dest === $('#dest').value.trim()));
   app.querySelectorAll('[data-in]').forEach(b => b.onclick = () => {
@@ -613,6 +642,7 @@ function homeScreen() {
   $('#go').onclick = () => {
     if (getTrip()) return render();
     const kids = count($('#kids').value), staff = count($('#staff').value), dest = $('#dest').value.replace(/\s+/g, ' ').trim(), etaV = $('#eta').value;
+    if (gs.length && !grp) return toast('איזה גן יוצא?');
     if (!dest) return toast('לאן יוצאים?');
     if (!(kids > 0)) return toast(kids === 0 ? 'כמה ילדים יוצאים?' : 'מספר הילדים צריך להיות מספר שלם');
     if (kids > MAX_COUNT) return toast('מספר הילדים גדול מדי');
@@ -628,7 +658,9 @@ function homeScreen() {
       if (d <= Date.now()) { if (Date.now() - d < 12 * 3600000) return toast('שעת החזרה כבר עברה. לתקן או להשאיר ריק'); d.setDate(d.getDate() + 1); }
       eta = d.getTime();
     }
-    const t = { start: Date.now(), dest, kids, staff, eta, by: me() };
+    const g = gs.find(x => x.n === grp);
+    const t = { start: Date.now(), dest, kids, staff, eta, by: me(), ...(g ? { grp: g.n, age: g.a } : {}) };
+    if (g) store.set('grp', g.n);
     LS.set('last', { dest, kids, staff });
     LS.set('dests', [dest, ...dests().filter(d => d !== dest)].slice(0, 4));
     LS.set('trip', t);
@@ -649,7 +681,7 @@ function tripScreen() {
   const t = getTrip();
   app.innerHTML = `
     ${hero({ theme: 'sun', kind: 'trip', user: t.by, body: `
-      <span class="pill"><span class="dot"></span>בטיול עכשיו</span>
+      <span class="pill"><span class="dot"></span>${t.grp ? esc(t.grp) + ' · ' : ''}בטיול עכשיו</span>
       <h1 class="dest">${esc(t.dest)}</h1>
       <div class="stats">
         <div class="stat"><b>${t.kids}</b><span>ילדים</span></div>
@@ -698,13 +730,13 @@ function tripScreen() {
     if (back > MAX_COUNT) return toast('מספר הילדים גדול מדי');
     const now = Date.now();
     const warn = back !== t.kids ? `\n⚠️ *שימו לב: יצאו ${t.kids} ילדים וחזרו ${back}*` : '';
-    const msg = `✅ *חזרנו מהטיול*\nגן: ${cfg.gan}\nגננת: ${me() || t.by}\nיעד: ${t.dest}\nילדים שחזרו: ${back} מתוך ${t.kids}\nשעת חזרה: ${when(now, t.start)} (משך הטיול: ${dur(now - t.start)})` + warn;
+    const msg = `✅ *חזרנו מהטיול*\n${placeLines(t)}\nגננת: ${me() || t.by}\nיעד: ${t.dest}\nילדים שחזרו: ${back} מתוך ${t.kids}\nשעת חזרה: ${when(now, t.start)} (משך הטיול: ${dur(now - t.start)})` + warn;
     LS.set('trip', null);
     LS.set('lastDone', { dest: t.dest, back, kids: t.kids, at: now, took: now - t.start, msg });
     LS.set('showDone', true);
     report('back', t, { back });
     cancelAlerts(t);
-    if (back < t.kids) alertNow(`${t.by} חזרה עם פחות ילדים`, `יצאו ${t.kids} ילדים וחזרו ${back}. ${t.dest}`);
+    if (back < t.kids) alertNow(`${t.grp ? t.grp + ': ' : ''}${t.by} חזרה עם פחות ילדים`, `יצאו ${t.kids} ילדים וחזרו ${back}. ${t.dest}`);
     render();
     sendWhatsApp(msg);
   };
@@ -749,7 +781,7 @@ function boardState(lines) {
     try { m = JSON.parse(l); if (m.event !== 'message') continue; e = JSON.parse(m.message); } catch { continue; }
     if (!e || e.v !== 1 || typeof e.id !== 'string' || !['out', 'back', 'cancel'].includes(e.k)) continue;
     const ev = { k: e.k, id: e.id.slice(0, 40), by: cleanName(e.by) || 'גננת', dest: String(e.dest || '').slice(0, 80), kids: num(e.kids), staff: num(e.staff), back: num(e.back),
-      start: tsOk(e.start), eta: tsOk(e.eta), r: tsOk(e.r), at: tsOk(e.at) || m.time * 1000 };
+      grp: cleanName(e.grp), age: cleanName(e.age).slice(0, 20), start: tsOk(e.start), eta: tsOk(e.eta), r: tsOk(e.r), at: tsOk(e.at) || m.time * 1000 };
     const cur = trips.get(ev.id);
     if (!cur || (ev.k !== 'out' && cur.k === 'out') || (ev.k === cur.k && ev.at > cur.at)) trips.set(ev.id, { ...cur, ...ev, start: ev.start || cur?.start });
   }
@@ -767,20 +799,20 @@ function dashScreen() {
     const out = st?.out || [], back = st?.back || [];
     const late = out.filter(t => t.r && now > t.r);
     const theme = !st ? 'wait' : late.length ? 'red' : out.length ? 'amber' : 'green';
-    const title = !st ? 'טוען…' : late.length ? (late.length === 1 ? `${esc(late[0].by)} עוד לא חזרה` : `${late.length} קבוצות עוד לא חזרו`)
+    const title = !st ? 'טוען…' : late.length ? (late.length === 1 ? (late[0].grp ? `${esc(late[0].grp)} עוד לא חזרו` : `${esc(late[0].by)} עוד לא חזרה`) : `${late.length} קבוצות עוד לא חזרו`)
       : !out.length ? 'כל הקבוצות בגן' : out.length === 1 ? 'קבוצה אחת בטיול' : `${out.length} קבוצות בטיול`;
     const sub = !st ? '' : late.length ? 'עבר הזמן שבו הן היו אמורות לחזור. כדאי להתקשר' : out.length ? `${out.reduce((a, t) => a + (t.kids || 0), 0)} ילדים מחוץ לגן` : 'אין כרגע אף קבוצה מחוץ לגן';
     const card = t => {
       const isLate = t.r && now > t.r;
       return `<article class="gc ${isLate ? 'late' : ''}">
-        <div class="gh">${avatar(t.by)}<div><b>${esc(t.by)}</b><span>${esc(t.dest)}</span></div><em>${t.kids ?? '?'} ילדים</em></div>
+        <div class="gh">${avatar(t.grp || t.by)}<div><b>${esc(t.grp ? grpLabel(t.grp, t.age) : t.by)}</b><span>${t.grp ? esc(t.by) + ' · ' : ''}${esc(t.dest)}</span></div><em>${t.kids ?? '?'} ילדים</em></div>
         <div class="gw">${isLate ? `${I.alert}<b>מאחרת ${dur(now - t.r)}</b><span>הייתה אמורה לחזור ב-${hhmm(t.r)}</span>`
           : `${I.clock}<span>יצאו ב-${hhmm(t.start || t.at)}</span>${t.r ? `<b>חוזרים ב-${hhmm(t.r)}</b>` : ''}`}</div>
       </article>`;
     };
     const row = t => {
       const bad = t.kids != null && t.back != null && t.back !== t.kids;
-      return `<div class="rr ${bad ? 'bad' : ''}"><span class="rk">${bad ? I.alert : I.check}</span><div><b>${esc(t.by)}</b><span>${bad ? `חזרו ${t.back} מתוך ${t.kids} ילדים` : `חזרו כל ${t.kids ?? ''} הילדים`}</span></div><time>${hhmm(t.at)}</time></div>`;
+      return `<div class="rr ${bad ? 'bad' : ''}"><span class="rk">${bad ? I.alert : I.check}</span><div><b>${esc(t.grp ? t.grp + ' · ' + t.by : t.by)}</b><span>${bad ? `חזרו ${t.back} מתוך ${t.kids} ילדים` : `חזרו כל ${t.kids ?? ''} הילדים`}</span></div><time>${hhmm(t.at)}</time></div>`;
     };
     app.innerHTML = `<div class="db">
       <header class="dbt"><div><small>לוח מנהלת</small><b>${esc(cfg.gan || 'המעון')}</b></div>
@@ -790,6 +822,10 @@ function dashScreen() {
       ${unsentCard()}
       <section class="bs ${theme}"><span class="bi2">${late.length ? I.alert : out.length ? I.bus : I.check}</span><h1>${title}</h1><p>${sub}</p></section>
       <div class="only">${I.hist}<span>מוצגות רק <b>${KEEP_H} השעות האחרונות</b>. אין היסטוריה.</span></div>
+      ${cfg.g?.length && st ? `<h2 class="dh2">הגנים במעון</h2><section class="rl" id="grpBoard">${cfg.g.map(g => {
+        const o = out.filter(t => t.grp === g.n), l = o.some(t => t.r && now > t.r), k = o.reduce((a, t) => a + (t.kids || 0), 0);
+        return `<div class="rr ${l ? 'bad' : ''}"><span class="rk ${o.length && !l ? 'away' : ''}">${l ? I.alert : o.length ? I.bus : I.check}</span><div><b>${esc(grpLabel(g.n, g.a))}</b><span>${l ? 'מאחרים לחזור' : o.length ? `בטיול, ${k} ילדים` : 'בגן'}</span></div></div>`;
+      }).join('')}</section>` : ''}
       ${out.length ? `<h2 class="dh2">בטיול עכשיו</h2>${out.map(card).join('')}` : ''}
       ${back.length ? `<h2 class="dh2">חזרו</h2><section class="rl">${back.map(row).join('')}</section>` : ''}
       <p class="fine">כל דיווח נמחק לבד אחרי ${KEEP_H} שעות. קבוצה שיצאה לפני יותר מ-${KEEP_H} שעות לא תופיע כאן, ואז בודקים בהודעות.</p>
